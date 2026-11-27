@@ -140,15 +140,18 @@ token_expires_in() {
     # and a bare `head -1` would grab those instead of the real session token.
     local exp_ms
     exp_ms=$(grep -o '"claudeAiOauth":{[^}]*}' "$CREDS_FILE" 2>/dev/null | grep -o '"expiresAt":[0-9]*' | head -1 | cut -d: -f2)
-    echo $(( ${exp_ms:-0} / 1000 - $(date +%s) ))
+    # No expiry found => host is logged out (or creds file lacks the session token).
+    [[ -z "$exp_ms" ]] && return 1
+    echo $(( exp_ms / 1000 - $(date +%s) ))
 }
 fmt_delta() {
     local s=$1
     if (( s < 0 )); then echo "expired $(( -s / 60 ))m ago"; else echo "expires in $(( s / 60 ))m"; fi
 }
 if [[ -f "$CREDS_FILE" ]]; then
-    _expires_in=$(token_expires_in)
-    if (( _expires_in < 3600 )); then
+    if ! _expires_in=$(token_expires_in); then
+        echo "Warning: no OAuth session found in $CREDS_FILE — you appear to be logged out on the host. Run 'claude' on the host and /login." >&2
+    elif (( _expires_in < 3600 )); then
         # Resolve the real host binary: if `claude` is this wrapper (alias or
         # symlink), `claude -p` would run in a container and could never refresh.
         _host_claude=$(command -v claude || true)
@@ -156,7 +159,7 @@ if [[ -f "$CREDS_FILE" ]]; then
             echo "OAuth token $(fmt_delta "$_expires_in") — refreshing on host..." >&2
             claude -p "reply with exactly: token refresh ok" </dev/null >/dev/null 2>&1
             _rc=$?
-            _new_expires_in=$(token_expires_in)
+            _new_expires_in=$(token_expires_in || echo -1)
             if (( _new_expires_in > _expires_in && _new_expires_in > 0 )); then
                 echo "Token refreshed — $(fmt_delta "$_new_expires_in")." >&2
             else
